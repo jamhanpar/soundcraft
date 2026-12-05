@@ -2093,6 +2093,11 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         " {n} of the files are used by {users}" => " {n} dos arquivos são usados por {users}",
         " The file stays on disk." => " O arquivo permanece no disco.",
         " The files stay on disk." => " Os arquivos permanecem no disco.",
+        "Unloop" => "Desativar loop",
+        "Flatten" => "Consolidar",
+        "Remove deletes the loop iterations and keeps the source clip. Flatten keeps each loop iteration as its own clip." => {
+            "Remover exclui as iterações do loop e mantém o clipe de origem. Consolidar mantém cada iteração do loop como um clipe próprio."
+        }
         _ => return error_translation(source),
     })
 }
@@ -2121,6 +2126,7 @@ error_templates! {
     "internal error in `{c}`: {why}" => "erro interno em `{c}`: {why}",
     "stop recording first" => "pare a gravação primeiro",
     "journal entry cap" => "limite de entradas do diário atingido",
+    "MIDI file exceeds a limit of {events} events, {tracks} tracks, or {bytes} bytes of SysEx payload" => "O arquivo MIDI excede um dos limites: {events} eventos, {tracks} pistas ou {bytes} bytes de dados SysEx",
     "MIDI file: more than {n} meter changes" => "arquivo MIDI: mais de {n} mudanças de compasso",
     "MIDI file: more than {n} tempo changes" => "arquivo MIDI: mais de {n} mudanças de andamento",
     "MIDI file: more than {n} tracks" => "arquivo MIDI: mais de {n} pistas",
