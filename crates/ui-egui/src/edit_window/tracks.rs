@@ -266,7 +266,7 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
         header_column(app, ui, track, col, Rect::from_min_size(pos2(x, row.min.y), vec2(w, row.height())), head_bg);
         x += w;
     }
-    let main_h = track.height.points();
+    let main_h = app.engine.shown_height(track).points();
     let lane = lane_rect(track, row, tl);
     ui.painter().rect_filled(head, 0.0, head_bg);
     paint_strip(ui, &s, track, head);
@@ -459,6 +459,11 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         if selected.contains(&id) { selected.iter().map(|track| track.0).collect() } else { vec![tid] }
     };
     for (label, cmd) in items {
+        let label = if cmd == "track.make_inactive" {
+            crate::menus::track_activation_label(app.engine.session(), selection.iter().copied().map(TrackId))
+        } else {
+            label
+        };
         if ui.button(label).clicked() {
             if cmd == "ui.rename_track" {
                 let name = app.engine.session().track(id).map(|t| t.name.clone()).unwrap_or_default();
