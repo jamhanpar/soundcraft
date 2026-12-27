@@ -395,10 +395,14 @@ where
     let moved = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let moved_by = Arc::clone(&moved);
     let hz = config.sample_rate;
+    #[cfg(not(target_arch = "wasm32"))]
+    let (mut priority, give_back) = crate::priority::AskOnce::new();
     device.build_input_stream(
         config,
         move |data: &[T], info: &cpal::InputCallbackInfo| {
             crate::mark_audio_thread();
+            #[cfg(not(target_arch = "wasm32"))]
+            priority.ask(data.len() / frame, hz);
             sh.input_latency.observe(crate::latency::input_report(info), data.len() / frame, hz);
             sh.period.store((data.len() / frame) as u64, Ordering::Relaxed);
             let called = std::time::Instant::now();
@@ -431,6 +435,8 @@ where
         move |e: cpal::Error| {
             // Possibly the audio thread (see `crate::mark_audio_thread`).
             crate::mark_audio_thread();
+            #[cfg(not(target_arch = "wasm32"))]
+            give_back.on_error(&e);
             // cpal 0.18 reports every operation through one error type; a device that went away
             // or a stream that must be rebuilt (`StreamInvalidated`) stops capture.
             // `DeviceChanged` (a rerouted default device) and an xrun are not faults.
@@ -671,7 +677,7 @@ impl Recorder {
         }
         let name = &self.device_name;
         match self.shared.fault.load(Ordering::Relaxed) {
-            GONE => return Some(Trouble::Device(format!("“{name}” is unavailable"))),
+            GONE => return Some(Trouble::Device(format!("“{name}” is unavailable."))),
             BROKEN => return Some(Trouble::Device("the audio input hit an internal error (see the log)".into())),
             _ => {}
         }
@@ -1443,7 +1449,7 @@ mod tests {
         assert_eq!(r.trouble(), Some(Trouble::Device("the audio input hit an internal error (see the log)".into())));
         let gone = Arc::new(Shared::new(CaptureRing::new(64), 2));
         gone.fault.store(GONE, Ordering::Relaxed);
-        assert_eq!(recorder(&gone).trouble(), Some(Trouble::Device("“Mic In” is unavailable".into())));
+        assert_eq!(recorder(&gone).trouble(), Some(Trouble::Device("“Mic In” is unavailable.".into())));
     }
 
     #[test]
@@ -1808,9 +1814,16 @@ pub struct InputRing {
     rate: u32,
     /// Most samples kept: half a second of input, or 24 000 frames when the rate is unknown.
     cap: usize,
+    /// The mix's buffers for this input, made ahead, or what they replaced ([`InputRing::swap_block`]).
+    pub(crate) block: Mutex<Vec<Vec<f32>>>,
     /// Tests: `keep_latest` acts as if the input callback held the lock.
     #[cfg(test)]
     pub(crate) busy: std::sync::atomic::AtomicBool,
+}
+
+/// A block of silence in `channels` channels.
+fn new_block(channels: usize) -> Vec<Vec<f32>> {
+    vec![vec![0.0; crate::BLOCK]; channels]
 }
 
 impl InputRing {
@@ -1822,9 +1835,29 @@ impl InputRing {
             channels: std::sync::atomic::AtomicUsize::new(ch),
             rate,
             cap: frames * ch,
+            block: Mutex::new(new_block(ch)),
             #[cfg(test)]
             busy: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    /// Control thread, before a callback gets this ring: makes the buffers again when an earlier callback took them.
+    pub(crate) fn prepare_block(&self) {
+        let mut block = self.block.lock().unwrap_or_else(PoisonError::into_inner);
+        let ch = self.channels.load(Ordering::Relaxed).max(1);
+        if block.len() != ch {
+            *block = new_block(ch);
+        }
+    }
+
+    /// Audio thread: gives `input` the buffers made for this ring and keeps the ones it had, which the control thread
+    /// frees with the ring. Nothing happens when they are gone already.
+    pub(crate) fn swap_block(&self, input: &mut Vec<Vec<f32>>) {
+        if let Ok(mut block) = self.block.try_lock()
+            && block.len() == self.channels.load(Ordering::Relaxed).max(1)
+        {
+            std::mem::swap(&mut *block, input);
+        }
     }
 
     pub fn push(&self, samples: &[f32]) {
