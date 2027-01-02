@@ -96,7 +96,11 @@ fn save_with_confirmation(e: &mut Engine, path: &str, sync: super::ConfirmDirect
     let held = e.clipboard.held_sources(e.session());
     let links: std::collections::HashSet<_> = e.session().sources.iter().filter(|src| linked(src)).map(|src| src.id).collect();
     // Keep the in-memory document in sync (paths, unsaved flags) without an undo step.
-    *e.session_mut() = fresh;
+    let before = std::mem::replace(e.session_mut(), fresh);
+    // The streams are bound already: a held take that plays from its file follows to the new one.
+    let mut takes = std::mem::take(&mut e.locked_takes);
+    takes.follow_save(&before, e.session());
+    e.locked_takes = takes;
     // Undo and Redo hold the session as it was: they play the copies too, not files that may go away.
     let copy_of = |s: &Session, src: &Source| {
         let audio = s.pool.get(src.id)?;
@@ -1900,6 +1904,9 @@ mod save_tests {
         let mut original = Engine::default();
         original.execute("track.new", &json!({"count": 1, "format": "mono", "name": "Kick"})).unwrap();
         save_session(&mut original, song.to_str().unwrap()).unwrap();
+        // The autosave can get the same file time, which recovery counts as saved since.
+        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+        std::fs::File::options().write(true).open(&song).unwrap().set_modified(earlier).unwrap();
 
         let root = scratch.0.join("Autosave");
         let writer = Autosaver::new(root.clone());
@@ -2983,6 +2990,39 @@ mod save_tests {
             let err = e.execute(command, &params).unwrap_err();
             assert!(err.to_string().contains("could not be read"), "{command}: {err}");
             assert_eq!(e.session(), &*before, "{command} changed the session on failure");
+        }
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn registered_clip_exports_fail_without_writing_or_journaling_unreadable_audio() {
+        use crate::io::ClipExport;
+
+        for deferred in [false, true] {
+            let dir = Scratch::new("stream-clip-export");
+            let path = long_takes(&dir, 1, 4 * soundcraft_mix::STREAM_BLOCK);
+            let _threshold = StreamThreshold::set(1 << 10);
+            let mut e = reopen(&path);
+            let clip = e.session().tracks[0].clips()[0].id;
+            let file = dir.0.join("Long").join(&e.session().sources[0].path);
+            let output = dir.0.join("exports");
+            let params = json!({"clips": [clip.0], "dir": output});
+            let before = e.session_arc();
+            let journal = e.journal.clone();
+            std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_len(1 << 16).unwrap();
+
+            let result = if deferred {
+                e.prepare_clip_export(&params).unwrap().run().map(|finished| {
+                    finished.finish(&mut e);
+                })
+            } else {
+                e.execute(ClipExport::COMMAND, &params).map(|_| ())
+            };
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("a streamed source could not be read"), "deferred={deferred}: {err}");
+            assert!(output.read_dir().unwrap().next().is_none(), "deferred={deferred}: wrote an export");
+            assert_eq!(e.journal, journal);
+            assert_eq!(e.session(), before.as_ref());
         }
     }
 
